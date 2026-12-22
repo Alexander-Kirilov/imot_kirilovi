@@ -39,6 +39,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          # Чакащо пускане иначе взема стария commit от момента на заявката и push-ът му пропада
+          ref: main
           fetch-depth: 0
 
       - name: Set up Python
@@ -64,9 +66,11 @@ jobs:
 
       # === System Dependencies ===
       - name: Install Playwright System Dependencies
+        # Библиотеките обикновено вече ги има в ubuntu-latest → грешка в apt не спира обновяването
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          # packages.microsoft.com понякога отказва (403), а оттам не ни трябва нищо
+          sudo grep -rl packages.microsoft.com /etc/apt/sources.list.d | xargs -r sudo rm -f || true
+          sudo apt-get update && sudo apt-get install -y \
             libnss3 \
             libatk-bridge2.0-0 \
             libdrm2 \
@@ -79,11 +83,14 @@ jobs:
             libatspi2.0-0 \
             libgtk-3-0t64 \
             libxshmfence1 \
-            fonts-liberation
+            fonts-liberation \
+            || echo "::warning::apt отказа, продължавам с наличните библиотеки"
 
       # === Install Chromium only if missing ===
       - name: Install Playwright Browsers
-        run: python -m playwright install chromium --with-deps
+        run: |
+          python -m playwright install chromium || { sleep 20; python -m playwright install chromium; }
+          python -m playwright install-deps chromium || echo "::warning::apt отказа, продължавам с наличните библиотеки"
 #      # === Run the patch -once ===
 #      - name: Run bulk import patch (еднократно)
 #        run: |
@@ -146,8 +153,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-          # -A: и изтритите некриптирани файлове; .gitignore пази *.parquet, *.csv, *.log, *.xlsx
-          git add -A
+          # Само сайтът и криптираните файлове: некриптирано не се качва дори без .gitignore
+          git add -A -- docs '*.enc'
 
           if git diff --staged --quiet; then
             echo "No changes to commit"

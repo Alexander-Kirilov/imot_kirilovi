@@ -14,6 +14,7 @@ DASHBOARD_PASSWORD_OLD може да се изтрие.
 """
 import base64
 import getpass
+import gzip
 import hashlib
 import io
 import os
@@ -99,16 +100,24 @@ def write_parquet(df, path):
         path.unlink()
 
 
+def _unseal(blob):
+    """Разкриптира файл от seal_file; старите копия са без gzip."""
+    data = decrypt_bytes(blob)
+    return gzip.decompress(data) if data.startswith(b"\x1f\x8b") else data
+
+
 def restore_file(path):
     """path.enc → path (напр. лога в началото на run-а)."""
     if enc_path(path).exists():
-        Path(path).write_bytes(decrypt_bytes(enc_path(path).read_bytes()))
+        Path(path).write_bytes(_unseal(enc_path(path).read_bytes()))
 
 
 def seal_file(path):
-    """path → path.enc (самият path е в .gitignore и не се качва)."""
+    """path → path.enc (самият path е в .gitignore и не се качва).
+
+    gzip е преди криптирането: после данните изглеждат случайни и git не може да ги свие."""
     if Path(path).exists():
-        enc_path(path).write_bytes(encrypt_bytes(Path(path).read_bytes()))
+        enc_path(path).write_bytes(encrypt_bytes(gzip.compress(Path(path).read_bytes())))
 
 
 # ── Страницата с паролата ─────────────────────────────────────────────────────
@@ -176,7 +185,7 @@ async function decryptPage(rawKey) {
   const key = await crypto.subtle.importKey('raw', rawKey, 'AES-GCM', false, ['decrypt']);
   const data = fromB64(PAYLOAD);
   const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: data.slice(0, 12) }, key, data.slice(12));
-  return new TextDecoder().decode(plain);
+  return new Response(new Blob([plain]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
 }
 
 async function showDashboard(html) {
@@ -223,7 +232,8 @@ function storage(action, value) {
       if (document.getElementById('remember').checked) storage('set', toB64(rawKey));
       await showDashboard(html);
     } catch (ex) {
-      err.textContent = window.crypto && crypto.subtle ? 'Грешна парола.' : 'Браузърът не поддържа разкриптиране.';
+      err.textContent = window.crypto && crypto.subtle && window.DecompressionStream
+        ? 'Грешна парола.' : 'Браузърът е твърде стар за тази страница. Обнови го.';
       btn.disabled = false;
     }
   });
@@ -239,7 +249,8 @@ def encrypt_page(html):
     require_password()
     key = _key(_password(), PAGE_SALT)
     iv = os.urandom(12)
-    payload = base64.b64encode(iv + AESGCM(key).encrypt(iv, html.encode("utf-8"), None)).decode()
+    packed = gzip.compress(html.encode("utf-8"))
+    payload = base64.b64encode(iv + AESGCM(key).encrypt(iv, packed, None)).decode()
     return (LOGIN_PAGE
             .replace("__PAYLOAD__", payload)
             .replace("__SALT__", base64.b64encode(PAGE_SALT).decode())
@@ -253,5 +264,5 @@ if __name__ == "__main__":
     for name in sys.argv[1:]:
         src = Path(name)
         dst = src.with_suffix("") if src.suffix == ".enc" else Path(f"{src}.dec")
-        dst.write_bytes(decrypt_bytes(src.read_bytes()))
+        dst.write_bytes(_unseal(src.read_bytes()))
         print(f"{src} → {dst}")

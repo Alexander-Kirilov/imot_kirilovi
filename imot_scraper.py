@@ -2850,15 +2850,19 @@ with sync_playwright() as p:
                         )
                         logger.info(f"Loading page {pg}: {url}")
                         page.goto(url, wait_until='domcontentloaded', timeout=45000)
+                        scraped = 0
                         try:
                             page.wait_for_selector('div.item', timeout=12000)
+                            scraped = parse_page(page.content(), pg_num=pg)
                         except PlaywrightTimeoutError:
-                            logger.info(f"No more listings on page {pg}")
-                            break
-                        scraped = parse_page(page.content(), pg_num=pg)
+                            pass
                         if scraped == 0:
-                            logger.info(f"Empty page {pg} → stopping")
-                            break
+                            if "Няма намерени обяви" in page.content():
+                                logger.info(f"No more listings on page {pg}")
+                                break
+                            # Не е край на списъка, а незаредена страница: иначе
+                            # обявите в нея биха излезли като продадени
+                            raise RuntimeError(f"страница {pg} от {max_pages} не се зареди")
                         time.sleep(2.8 + random.uniform(0, 1.8))
                     except Exception as scrape_err:
                         logger.error(f"Error on page {pg}: {scrape_err}")
@@ -3133,6 +3137,7 @@ for _, row in df_new.iterrows():
                 df_all.at[link, col] = row_dict[col]
         # First_Seen вече идва от обявата, затова го записваме изрично
         df_all.at[link, COL_FIRST_SEEN] = row_dict[COL_FIRST_SEEN]
+        df_all.at[link, COL_SOLD] = False  # щом е в списъка, пак се продава
         if COL_SITE_PRICE_HISTORY in row_dict:
             old_site_hist = _text(df_all.at[link, COL_SITE_PRICE_HISTORY]) if COL_SITE_PRICE_HISTORY in df_all.columns else ""
             new_site_hist = str(row_dict[COL_SITE_PRICE_HISTORY] or "").strip()
